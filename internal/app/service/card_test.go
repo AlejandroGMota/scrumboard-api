@@ -3,7 +3,9 @@ package service_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/alejandrogmota/scrumboard-api/internal/app/port"
 	"github.com/alejandrogmota/scrumboard-api/internal/domain"
@@ -217,6 +219,118 @@ func TestCardUpdate(t *testing.T) {
 		_, err := r.Cards.Update(ctx, port.UpdateCardCmd{ID: card.ID, Patch: domain.CardPatch{Title: ptr("x")}})
 		if !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("err = %v, want %v", err, domain.ErrNotFound)
+		}
+	})
+}
+
+func TestCardUpdateWithExpectedVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("a stale version is refused with the stored card, and nothing is written", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRig(t)
+		b := r.board(t, "Work")
+		col := r.column(t, b.ID, "Todo", nil)
+		card := r.card(t, col.ID, "Title")
+		base := card.UpdatedAt
+
+		r.Clock.Advance(time.Second)
+		if _, err := r.Cards.Update(ctx, port.UpdateCardCmd{
+			ID: card.ID, Patch: domain.CardPatch{Description: ptr("A")}, ExpectedUpdatedAt: &base,
+		}); err != nil {
+			t.Fatalf("first update: %v", err)
+		}
+
+		r.Clock.Advance(time.Second)
+		events := len(r.Events.Events())
+		_, err := r.Cards.Update(ctx, port.UpdateCardCmd{
+			ID: card.ID, Patch: domain.CardPatch{Description: ptr("B")}, ExpectedUpdatedAt: &base,
+		})
+		var stale *domain.StaleCardError
+		if !errors.As(err, &stale) || !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("err = %v, want a StaleCardError that is an ErrConflict", err)
+		}
+		if stale.Current.Description != "A" {
+			t.Errorf("Current.Description = %q, want A", stale.Current.Description)
+		}
+		stored, _ := r.Store.Cards().Get(ctx, card.ID)
+		if stored.Description != "A" {
+			t.Errorf("stored description = %q, want A kept", stored.Description)
+		}
+		if got := len(r.Events.Events()); got != events {
+			t.Errorf("a refused update published %d events", got-events)
+		}
+	})
+
+	t.Run("the current version passes", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRig(t)
+		b := r.board(t, "Work")
+		col := r.column(t, b.ID, "Todo", nil)
+		card := r.card(t, col.ID, "Title")
+		base := card.UpdatedAt
+
+		r.Clock.Advance(time.Second)
+		updated, err := r.Cards.Update(ctx, port.UpdateCardCmd{
+			ID: card.ID, Patch: domain.CardPatch{Title: ptr("New")}, ExpectedUpdatedAt: &base,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if updated.Title != "New" {
+			t.Errorf("Title = %q, want New", updated.Title)
+		}
+	})
+}
+
+func TestCardAppendDescription(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("adds a line and stamps updated_at", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRig(t)
+		b := r.board(t, "Work")
+		col := r.column(t, b.ID, "Todo", nil)
+		card := r.card(t, col.ID, "Title")
+		if _, err := r.Cards.Update(ctx, port.UpdateCardCmd{ID: card.ID, Patch: domain.CardPatch{Description: ptr("one")}}); err != nil {
+			t.Fatalf("seeding description: %v", err)
+		}
+		r.Clock.Advance(time.Second)
+
+		got, err := r.Cards.AppendDescription(ctx, port.AppendCardCmd{ID: card.ID, Text: "two"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Description != "one\ntwo" {
+			t.Errorf("Description = %q, want %q", got.Description, "one\ntwo")
+		}
+		if !got.UpdatedAt.Equal(r.Clock.Now()) {
+			t.Errorf("UpdatedAt = %v, want the clock's %v", got.UpdatedAt, r.Clock.Now())
+		}
+	})
+
+	t.Run("text past the description limit is refused and stores nothing", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRig(t)
+		b := r.board(t, "Work")
+		col := r.column(t, b.ID, "Todo", nil)
+		card := r.card(t, col.ID, "Title")
+
+		_, err := r.Cards.AppendDescription(ctx, port.AppendCardCmd{
+			ID: card.ID, Text: strings.Repeat("x", domain.MaxDescriptionLength+1),
+		})
+		if !errors.Is(err, domain.ErrInvalid) {
+			t.Fatalf("err = %v, want %v", err, domain.ErrInvalid)
+		}
+		stored, _ := r.Store.Cards().Get(ctx, card.ID)
+		if stored.Description != "" {
+			t.Errorf("Description = %q, want it unchanged", stored.Description)
 		}
 	})
 }

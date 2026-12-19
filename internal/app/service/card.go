@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/alejandrogmota/scrumboard-api/internal/app/port"
 	"github.com/alejandrogmota/scrumboard-api/internal/domain"
@@ -72,26 +73,73 @@ func (s *Card) Create(ctx context.Context, cmd port.CreateCardCmd) (*domain.Card
 	return created, true, nil
 }
 
+// Get returns one live card. It is what lets a client read the version it is
+// about to edit without downloading the whole board.
+func (s *Card) Get(ctx context.Context, id string) (*domain.Card, error) {
+	return s.d.Cards.Get(ctx, id)
+}
+
+// Update applies a partial patch. The read, the version check and the write
+// share one transaction: with the check outside it, two callers could both
+// pass it against the same version and the second would still overwrite the
+// first.
 func (s *Card) Update(ctx context.Context, cmd port.UpdateCardCmd) (*domain.Card, error) {
-	c, err := s.d.Cards.Get(ctx, cmd.ID)
-	if err != nil {
-		return nil, err
+	return s.modify(ctx, cmd.ID, cmd.OpID, func(c *domain.Card) (bool, error) {
+		if cmd.ExpectedUpdatedAt != nil && !c.UpdatedAt.Equal(*cmd.ExpectedUpdatedAt) {
+			current := *c
+			return false, &domain.StaleCardError{Current: &current}
+		}
+		return c.Apply(cmd.Patch, s.d.Clock.Now())
+	})
+}
+
+// AppendDescription adds text at the end of the description, on a new line
+// when there is already text that does not end in one. Unlike a PATCH of the
+// whole description, it cannot erase what another caller wrote in between:
+// the concatenation happens here, on the stored copy, inside the transaction.
+func (s *Card) AppendDescription(ctx context.Context, cmd port.AppendCardCmd) (*domain.Card, error) {
+	if strings.TrimSpace(cmd.Text) == "" {
+		return nil, domain.Invalid("text", "must not be empty")
 	}
-	changed, err := c.Apply(cmd.Patch, s.d.Clock.Now())
+	return s.modify(ctx, cmd.ID, cmd.OpID, func(c *domain.Card) (bool, error) {
+		desc := c.Description
+		if desc != "" && !strings.HasSuffix(desc, "\n") {
+			desc += "\n"
+		}
+		desc += cmd.Text
+		return c.Apply(domain.CardPatch{Description: &desc}, s.d.Clock.Now())
+	})
+}
+
+// modify is the read-change-write cycle shared by Update and
+// AppendDescription. change mutates the card and reports whether anything
+// changed; when nothing did, there is no write and no event.
+func (s *Card) modify(ctx context.Context, id, opID string, change func(*domain.Card) (bool, error)) (*domain.Card, error) {
+	var (
+		c       *domain.Card
+		changed bool
+	)
+	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		var err error
+		if c, err = s.d.Cards.Get(ctx, id); err != nil {
+			return err
+		}
+		if changed, err = change(c); err != nil || !changed {
+			return err
+		}
+		return s.d.Cards.Update(ctx, c)
+	})
 	if err != nil {
 		return nil, err
 	}
 	if !changed {
 		return c, nil
 	}
-	if err := s.d.Cards.Update(ctx, c); err != nil {
-		return nil, err
-	}
 	boardID, err := s.boardOf(ctx, c.ColumnID)
 	if err != nil {
 		return nil, err
 	}
-	s.publish(ctx, domain.EventCardUpdated, c, boardID, cmd.OpID)
+	s.publish(ctx, domain.EventCardUpdated, c, boardID, opID)
 	return c, nil
 }
 

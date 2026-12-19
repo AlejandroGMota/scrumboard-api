@@ -44,3 +44,19 @@ func (e *FieldError) Unwrap() error { return ErrInvalid }
 func Invalid(field, message string) error {
 	return &FieldError{Field: field, Message: message}
 }
+
+// StaleCardError is an update that named the version of the card it was based
+// on (expected_updated_at) and found a newer one stored. It carries the stored
+// card, so the caller can merge its change into what is there now instead of
+// overwriting it, and it is an ErrConflict for everyone who does not care.
+type StaleCardError struct {
+	Current *Card
+}
+
+func (e *StaleCardError) Error() string {
+	return "the card was changed after expected_updated_at; read it again and retry"
+}
+
+// Unwrap makes errors.Is(err, ErrConflict) true, so the HTTP layer answers
+// 409 conflict without a case of its own.
+func (e *StaleCardError) Unwrap() error { return ErrConflict }

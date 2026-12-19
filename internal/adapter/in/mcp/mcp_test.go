@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alejandrogmota/scrumboard-api/internal/domain"
 	"github.com/alejandrogmota/scrumboard-api/internal/testutil"
@@ -289,11 +290,13 @@ func TestScope(t *testing.T) {
 		t.Parallel()
 
 		for name, args := range map[string]map[string]any{
-			"get_board":   {"board_id": "b-work"},
-			"create_card": {"column_id": work[0], "title": "x"},
-			"update_card": {"card_id": secretCard, "title": "x"},
-			"delete_card": {"card_id": secretCard},
-			"move_card":   {"card_id": secretCard, "to_column_id": day[0]},
+			"get_board":      {"board_id": "b-work"},
+			"create_card":    {"column_id": work[0], "title": "x"},
+			"get_card":       {"card_id": secretCard},
+			"update_card":    {"card_id": secretCard, "title": "x"},
+			"append_to_card": {"card_id": secretCard, "text": "x"},
+			"delete_card":    {"card_id": secretCard},
+			"move_card":      {"card_id": secretCard, "to_column_id": day[0]},
 		} {
 			if text, isErr := call(t, env, name, args); !isErr {
 				t.Errorf("%s: want an error, got %s", name, text)
@@ -507,6 +510,69 @@ func TestScopeCoversColumnsAndSearch(t *testing.T) {
 		mustCall(t, env, "create_column", map[string]any{"name": "Hecho"})
 		if got := env.ColumnOrder(t, "b-day"); len(got) != 2 {
 			t.Errorf("Día a día has columns %v", got)
+		}
+	})
+}
+
+func TestEditingASharedCard(t *testing.T) {
+	t.Parallel()
+
+	type cardOut struct {
+		Description string `json:"description"`
+		UpdatedAt   string `json:"updated_at"`
+	}
+
+	t.Run("get_card then update_card with its version", func(t *testing.T) {
+		t.Parallel()
+
+		env := testutil.NewEnv(t)
+		cols := seedBoard(t, env, "b1", "Personal", "Todo")
+		id := env.SeedCard(t, cols[0], "Shared")
+
+		var base cardOut
+		if err := json.Unmarshal([]byte(mustCall(t, env, "get_card", map[string]any{"card_id": id})), &base); err != nil {
+			t.Fatalf("decoding get_card: %v", err)
+		}
+		if base.UpdatedAt == "" {
+			t.Fatal("get_card returned no updated_at")
+		}
+
+		env.Clock.Advance(time.Second)
+		mustCall(t, env, "update_card", map[string]any{
+			"card_id": id, "description": "A", "expected_updated_at": base.UpdatedAt,
+		})
+
+		env.Clock.Advance(time.Second)
+		text, isErr := call(t, env, "update_card", map[string]any{
+			"card_id": id, "description": "B", "expected_updated_at": base.UpdatedAt,
+		})
+		if !isErr || !strings.Contains(text, "409") || !strings.Contains(text, `"current"`) {
+			t.Errorf("stale update_card = %q, want a 409 error carrying the current card", text)
+		}
+
+		var now cardOut
+		if err := json.Unmarshal([]byte(mustCall(t, env, "get_card", map[string]any{"card_id": id})), &now); err != nil {
+			t.Fatalf("decoding get_card: %v", err)
+		}
+		if now.Description != "A" {
+			t.Errorf("description = %q, want A kept", now.Description)
+		}
+	})
+
+	t.Run("append_to_card keeps what was there", func(t *testing.T) {
+		t.Parallel()
+
+		env := testutil.NewEnv(t)
+		cols := seedBoard(t, env, "b1", "Personal", "Todo")
+		id := env.SeedCard(t, cols[0], "Log")
+
+		mustCall(t, env, "append_to_card", map[string]any{"card_id": id, "text": "first"})
+		var out cardOut
+		if err := json.Unmarshal([]byte(mustCall(t, env, "append_to_card", map[string]any{"card_id": id, "text": "second"})), &out); err != nil {
+			t.Fatalf("decoding append_to_card: %v", err)
+		}
+		if out.Description != "first\nsecond" {
+			t.Errorf("description = %q, want both lines", out.Description)
 		}
 	})
 }

@@ -206,10 +206,17 @@ type updateCardRequest struct {
 	Title       *string `json:"title"`
 	Description *string `json:"description"`
 	Label       *string `json:"label"`
+	// ExpectedUpdatedAt is the updated_at of the copy the client edited.
+	// Optional: without it the update is last-write-wins, as before.
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
 }
 
 func (r updateCardRequest) patch() domain.CardPatch {
 	return domain.CardPatch{Title: r.Title, Description: r.Description, Label: r.Label}
+}
+
+type appendCardRequest struct {
+	Text string `json:"text"`
 }
 
 type moveCardRequest struct {

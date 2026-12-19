@@ -2,6 +2,7 @@ package port
 
 import (
 	"context"
+	"time"
 
 	"github.com/alejandrogmota/scrumboard-api/internal/domain"
 )
@@ -68,7 +69,22 @@ type CreateCardCmd struct {
 type UpdateCardCmd struct {
 	ID    string
 	Patch domain.CardPatch
-	OpID  string
+	// ExpectedUpdatedAt, when set, is the updated_at of the copy the caller
+	// edited. If the stored card no longer carries exactly that timestamp,
+	// someone else changed it in between and the update is refused with a
+	// *domain.StaleCardError instead of silently overwriting their change.
+	// Nil keeps the old last-write-wins behaviour for existing clients.
+	ExpectedUpdatedAt *time.Time
+	OpID              string
+}
+
+// AppendCardCmd adds text to the end of a card's description. The read and
+// the write happen in one transaction on the server, so two callers appending
+// at the same time both keep their lines.
+type AppendCardCmd struct {
+	ID   string
+	Text string
+	OpID string
 }
 
 type DeleteCardCmd struct {
@@ -106,8 +122,10 @@ type ColumnService interface {
 
 // CardService is the inbound port for cards. Move is the delicate one.
 type CardService interface {
+	Get(ctx context.Context, id string) (*domain.Card, error)
 	Create(ctx context.Context, cmd CreateCardCmd) (c *domain.Card, created bool, err error)
 	Update(ctx context.Context, cmd UpdateCardCmd) (*domain.Card, error)
+	AppendDescription(ctx context.Context, cmd AppendCardCmd) (*domain.Card, error)
 	Delete(ctx context.Context, cmd DeleteCardCmd) error
 	Move(ctx context.Context, cmd MoveCardCmd) (*domain.Card, error)
 }

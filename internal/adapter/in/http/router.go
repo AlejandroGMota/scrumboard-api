@@ -72,7 +72,9 @@ func New(d Deps) *Server {
 	s.handle("DELETE", "/api/columns/{id}", s.deleteColumn)
 
 	s.handle("POST", "/api/columns/{columnID}/cards", s.createCard)
+	s.handle("GET", "/api/cards/{id}", s.getCard)
 	s.handle("PATCH", "/api/cards/{id}", s.updateCard)
+	s.handle("POST", "/api/cards/{id}/append", s.appendToCard)
 	s.handle("DELETE", "/api/cards/{id}", s.deleteCard)
 	s.handle("PUT", "/api/cards/{id}/move", s.moveCard)
 
