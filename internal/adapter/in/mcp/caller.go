@@ -92,6 +92,8 @@ func newRequest(ctx context.Context, method, url, token string, body any) (*http
 		return nil, err
 	}
 	req.Header.Set(middleware.TokenHeader, token)
+	// Names the connector in each card's history.
+	req.Header.Set(middleware.ClientHeader, "mcp")
 	req.Header.Set("Content-Type", "application/json")
 	return req, nil
 }

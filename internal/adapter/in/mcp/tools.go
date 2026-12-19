@@ -150,8 +150,9 @@ var allTools = []tool{
 		},
 	},
 	{
-		Name:        "get_card",
-		Description: "Read one card by id, with its full description and its updated_at. Read it right before update_card and pass that updated_at as expected_updated_at.",
+		Name: "get_card",
+		Description: "Read one card by id, with its full description and its updated_at. " +
+			"Read it right before edit_card, so each old_text is copied from what is stored now.",
 		InputSchema: obj([]string{"card_id"}, map[string]any{"card_id": str("Card id")}),
 		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
 			id, err := a.required("card_id")
@@ -166,16 +167,16 @@ var allTools = []tool{
 	},
 	{
 		Name: "update_card",
-		Description: "Change a card's title, description or label. Only the fields given are changed. " +
-			"Pass expected_updated_at (the card's updated_at from get_card) so the change is refused, " +
-			"with the current card in the error, if someone else edited the card in between. " +
-			"To add lines at the end of the description, use append_to_card instead.",
+		Description: "Change a card's title or label, or replace its whole description. " +
+			"To change PART of a description use edit_card; to add lines at the end, append_to_card. " +
+			"Replacing the whole description requires expected_updated_at (the card's updated_at from get_card): " +
+			"the change is refused, with the current card in the error, if someone else edited the card in between.",
 		InputSchema: obj([]string{"card_id"}, map[string]any{
 			"card_id":             str("Card id"),
 			"title":               str("New title"),
-			"description":         str("New description (replaces the old one)"),
+			"description":         str("New description, replacing ALL of the old one; needs expected_updated_at"),
 			"label":               str("New label colour, or empty string to clear"),
-			"expected_updated_at": str("updated_at of the copy you edited, exactly as get_card returned it; optional"),
+			"expected_updated_at": str("updated_at of the copy you edited, exactly as get_card returned it; required with description"),
 		}),
 		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
 			id, err := a.required("card_id")
@@ -191,7 +192,16 @@ var allTools = []tool{
 			if len(patch) == 0 {
 				return nil, errors.New("nothing to update")
 			}
-			if v := a.optional("expected_updated_at"); v != "" {
+			v := a.optional("expected_updated_at")
+			if _, replacing := patch["description"]; replacing && v == "" {
+				// A whole-description replace without a version is how one
+				// session silently erases another's lines. The browser may
+				// still do it (its edits are versioned and revertable); an
+				// agent is pointed at the tools that cannot.
+				return nil, errors.New("replacing the whole description needs expected_updated_at from get_card; " +
+					"to change part of it use edit_card, to add lines use append_to_card")
+			}
+			if v != "" {
 				patch["expected_updated_at"] = v
 			}
 			if err := s.checkCard(ctx, id); err != nil {
@@ -222,6 +232,99 @@ var allTools = []tool{
 				return nil, err
 			}
 			return s.caller.Call(ctx, "POST", "/api/cards/"+url.PathEscape(id)+"/append", map[string]string{"text": text})
+		},
+	},
+	{
+		Name: "edit_card",
+		Description: "Change part of a card's description, the way a git patch does: each edit replaces one exact old_text " +
+			"with new_text (empty new_text deletes it). Copy old_text from get_card, with enough surrounding text " +
+			"that it appears exactly once. Edits apply in order, all or none. Safe when someone else is editing " +
+			"another part of the same card: both changes are kept. If an old_text is no longer there exactly once, " +
+			"nothing changes and the error carries the current card; read it again and retry.",
+		InputSchema: obj([]string{"card_id", "edits"}, map[string]any{
+			"card_id": str("Card id"),
+			"edits": map[string]any{
+				"type":        "array",
+				"description": "Replacements, applied in order",
+				"minItems":    1,
+				"items": obj([]string{"old_text", "new_text"}, map[string]any{
+					"old_text": str("Exact text to replace; must appear exactly once in the description"),
+					"new_text": str("Text to put in its place; empty deletes old_text"),
+				}),
+			},
+		}),
+		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
+			id, err := a.required("card_id")
+			if err != nil {
+				return nil, err
+			}
+			raw, ok := a["edits"].([]any)
+			if !ok || len(raw) == 0 {
+				return nil, errors.New("missing argument \"edits\": a list of {old_text, new_text}")
+			}
+			edits := make([]map[string]string, 0, len(raw))
+			for i, item := range raw {
+				m, ok := item.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("edit %d: want an object with old_text and new_text", i+1)
+				}
+				oldText, _ := m["old_text"].(string)
+				newText, _ := m["new_text"].(string)
+				if oldText == "" {
+					return nil, fmt.Errorf("edit %d: old_text must not be empty", i+1)
+				}
+				edits = append(edits, map[string]string{"old_text": oldText, "new_text": newText})
+			}
+			if err := s.checkCard(ctx, id); err != nil {
+				return nil, err
+			}
+			return s.caller.Call(ctx, "POST", "/api/cards/"+url.PathEscape(id)+"/edits", map[string]any{"edits": edits})
+		},
+	},
+	{
+		Name: "card_history",
+		Description: "List every version of a card (version, when, who, what kind of change), oldest first. " +
+			"Pass version to read that version's full title, description and label.",
+		InputSchema: obj([]string{"card_id"}, map[string]any{
+			"card_id": str("Card id"),
+			"version": map[string]any{"type": "integer", "description": "Version to read in full; omit for the list"},
+		}),
+		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
+			id, err := a.required("card_id")
+			if err != nil {
+				return nil, err
+			}
+			if err := s.checkCard(ctx, id); err != nil {
+				return nil, err
+			}
+			path := "/api/cards/" + url.PathEscape(id) + "/revisions"
+			if v, ok := a["version"].(float64); ok {
+				path += fmt.Sprintf("/%d", int(v))
+			}
+			return s.caller.Call(ctx, "GET", path, nil)
+		},
+	},
+	{
+		Name: "revert_card",
+		Description: "Bring back a card's title, description and label as they were at an earlier version " +
+			"(see card_history). It is saved as a new version, so nothing in the history is lost and it can be undone.",
+		InputSchema: obj([]string{"card_id", "version"}, map[string]any{
+			"card_id": str("Card id"),
+			"version": map[string]any{"type": "integer", "description": "Version to bring back, from card_history"},
+		}),
+		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
+			id, err := a.required("card_id")
+			if err != nil {
+				return nil, err
+			}
+			v, ok := a["version"].(float64)
+			if !ok || v < 1 || v != float64(int(v)) {
+				return nil, errors.New("missing argument \"version\": a whole number from card_history")
+			}
+			if err := s.checkCard(ctx, id); err != nil {
+				return nil, err
+			}
+			return s.caller.Call(ctx, "POST", "/api/cards/"+url.PathEscape(id)+"/revert", map[string]int{"version": int(v)})
 		},
 	},
 	{

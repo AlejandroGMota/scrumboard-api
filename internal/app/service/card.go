@@ -63,6 +63,9 @@ func (s *Card) Create(ctx context.Context, cmd port.CreateCardCmd) (*domain.Card
 		if err := s.d.Cards.Create(ctx, c); err != nil {
 			return err
 		}
+		if err := s.record(ctx, c, domain.RevCreate); err != nil {
+			return err
+		}
 		created = c
 		return nil
 	})
@@ -84,7 +87,7 @@ func (s *Card) Get(ctx context.Context, id string) (*domain.Card, error) {
 // pass it against the same version and the second would still overwrite the
 // first.
 func (s *Card) Update(ctx context.Context, cmd port.UpdateCardCmd) (*domain.Card, error) {
-	return s.modify(ctx, cmd.ID, cmd.OpID, func(c *domain.Card) (bool, error) {
+	return s.modify(ctx, cmd.ID, cmd.OpID, domain.RevUpdate, func(c *domain.Card) (bool, error) {
 		if cmd.ExpectedUpdatedAt != nil && !c.UpdatedAt.Equal(*cmd.ExpectedUpdatedAt) {
 			current := *c
 			return false, &domain.StaleCardError{Current: &current}
@@ -101,7 +104,7 @@ func (s *Card) AppendDescription(ctx context.Context, cmd port.AppendCardCmd) (*
 	if strings.TrimSpace(cmd.Text) == "" {
 		return nil, domain.Invalid("text", "must not be empty")
 	}
-	return s.modify(ctx, cmd.ID, cmd.OpID, func(c *domain.Card) (bool, error) {
+	return s.modify(ctx, cmd.ID, cmd.OpID, domain.RevAppend, func(c *domain.Card) (bool, error) {
 		desc := c.Description
 		if desc != "" && !strings.HasSuffix(desc, "\n") {
 			desc += "\n"
@@ -111,10 +114,75 @@ func (s *Card) AppendDescription(ctx context.Context, cmd port.AppendCardCmd) (*
 	})
 }
 
-// modify is the read-change-write cycle shared by Update and
-// AppendDescription. change mutates the card and reports whether anything
-// changed; when nothing did, there is no write and no event.
-func (s *Card) modify(ctx context.Context, id, opID string, change func(*domain.Card) (bool, error)) (*domain.Card, error) {
+// Edit replaces exact pieces of the description, in order and all or
+// nothing (domain.ApplyEdits). The edits are applied to the copy read inside
+// the transaction, so an edit to one part of the card cannot erase a change
+// another caller made to a different part a moment earlier; an edit whose
+// old_text is no longer there gets a 409 with the stored card instead.
+func (s *Card) Edit(ctx context.Context, cmd port.EditCardCmd) (*domain.Card, error) {
+	return s.modify(ctx, cmd.ID, cmd.OpID, domain.RevEdit, func(c *domain.Card) (bool, error) {
+		desc, err := domain.ApplyEdits(c.Description, cmd.Edits)
+		if err != nil {
+			var conflict *domain.EditConflictError
+			if errors.As(err, &conflict) {
+				current := *c
+				conflict.Current = &current
+			}
+			return false, err
+		}
+		return c.Apply(domain.CardPatch{Description: &desc}, s.d.Clock.Now())
+	})
+}
+
+// Revert brings back the title, description and label of an earlier version.
+// It writes them as a new version, so reverting can itself be reverted.
+func (s *Card) Revert(ctx context.Context, cmd port.RevertCardCmd) (*domain.Card, error) {
+	if cmd.Version < 1 {
+		return nil, domain.Invalid("version", "must be 1 or more")
+	}
+	// Read before the transaction: versions are never changed once written,
+	// and the pool's single connection belongs to the transaction once it
+	// starts, so a read on the outer context inside it would wait forever.
+	old, err := s.d.Revisions.Get(ctx, cmd.ID, cmd.Version)
+	if err != nil {
+		return nil, err
+	}
+	return s.modify(ctx, cmd.ID, cmd.OpID, domain.RevRevert, func(c *domain.Card) (bool, error) {
+		return c.Apply(domain.CardPatch{
+			Title:       &old.Title,
+			Description: &old.Description,
+			Label:       &old.Label,
+		}, s.d.Clock.Now())
+	})
+}
+
+// Revisions lists the history of a live card, oldest first.
+func (s *Card) Revisions(ctx context.Context, id string) ([]domain.CardRevision, error) {
+	if _, err := s.d.Cards.Get(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.d.Revisions.List(ctx, id)
+}
+
+// Revision reads one version of a live card, with its full text.
+func (s *Card) Revision(ctx context.Context, id string, version int) (*domain.CardRevision, error) {
+	if _, err := s.d.Cards.Get(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.d.Revisions.Get(ctx, id, version)
+}
+
+// record adds the card as it is now to its history. It runs inside the
+// transaction of the write it records: a write without its version, or a
+// version without its write, cannot happen.
+func (s *Card) record(ctx context.Context, c *domain.Card, op domain.RevisionOp) error {
+	return s.d.Revisions.Add(ctx, domain.RevisionOf(c, port.RevisionOpFor(ctx, op), port.ActorFrom(ctx), c.UpdatedAt))
+}
+
+// modify is the read-change-write cycle shared by every write to a card's
+// content. change mutates the card and reports whether anything changed; when
+// nothing did, there is no write, no version and no event.
+func (s *Card) modify(ctx context.Context, id, opID string, op domain.RevisionOp, change func(*domain.Card) (bool, error)) (*domain.Card, error) {
 	var (
 		c       *domain.Card
 		changed bool
@@ -127,7 +195,10 @@ func (s *Card) modify(ctx context.Context, id, opID string, change func(*domain.
 		if changed, err = change(c); err != nil || !changed {
 			return err
 		}
-		return s.d.Cards.Update(ctx, c)
+		if err := s.d.Cards.Update(ctx, c); err != nil {
+			return err
+		}
+		return s.record(ctx, c, op)
 	})
 	if err != nil {
 		return nil, err

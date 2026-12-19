@@ -112,11 +112,12 @@ func NewEnv(t *testing.T, opts ...Option) *Env {
 	t.Cleanup(stopHub)
 
 	deps := service.Deps{
-		Boards:  db.Boards(),
-		Columns: db.Columns(),
-		Cards:   db.Cards(),
-		OpLog:   db.OpLog(),
-		Tx:      db,
+		Boards:    db.Boards(),
+		Columns:   db.Columns(),
+		Cards:     db.Cards(),
+		Revisions: db.Revisions(),
+		OpLog:     db.OpLog(),
+		Tx:        db,
 		Events: publishers{
 			events,
 			broadcast.New(hub, slog.New(slog.DiscardHandler)),

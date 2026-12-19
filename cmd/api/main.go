@@ -83,14 +83,15 @@ func run() error {
 	go hub.Run(ctx)
 
 	deps := service.Deps{
-		Boards:  db.Boards(),
-		Columns: db.Columns(),
-		Cards:   db.Cards(),
-		OpLog:   db.OpLog(),
-		Tx:      db,
-		Events:  broadcast.New(hub, logger),
-		Clock:   clock.New(),
-		IDs:     idgen.New(),
+		Boards:    db.Boards(),
+		Columns:   db.Columns(),
+		Cards:     db.Cards(),
+		Revisions: db.Revisions(),
+		OpLog:     db.OpLog(),
+		Tx:        db,
+		Events:    broadcast.New(hub, logger),
+		Clock:     clock.New(),
+		IDs:       idgen.New(),
 	}
 
 	// The remote connector calls the API it is mounted in, through the same

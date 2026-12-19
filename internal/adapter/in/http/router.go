@@ -75,6 +75,10 @@ func New(d Deps) *Server {
 	s.handle("GET", "/api/cards/{id}", s.getCard)
 	s.handle("PATCH", "/api/cards/{id}", s.updateCard)
 	s.handle("POST", "/api/cards/{id}/append", s.appendToCard)
+	s.handle("POST", "/api/cards/{id}/edits", s.editCard)
+	s.handle("GET", "/api/cards/{id}/revisions", s.listCardRevisions)
+	s.handle("GET", "/api/cards/{id}/revisions/{version}", s.getCardRevision)
+	s.handle("POST", "/api/cards/{id}/revert", s.revertCard)
 	s.handle("DELETE", "/api/cards/{id}", s.deleteCard)
 	s.handle("PUT", "/api/cards/{id}/move", s.moveCard)
 
@@ -105,7 +109,7 @@ func (s *Server) handle(method, path string, h http.HandlerFunc) {
 		route = Route{Method: method, Path: path}
 	}
 
-	var handler http.Handler = h
+	var handler http.Handler = middleware.Client(h)
 	if !route.Handshake {
 		// The WebSocket cannot be wrapped in a timeout: the connection is
 		// meant to stay open, and TimeoutHandler would cut it.

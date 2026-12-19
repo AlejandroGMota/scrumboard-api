@@ -48,6 +48,23 @@ CREATE TABLE cards (
 
 CREATE INDEX idx_cards_column_position ON cards (column_id, position);
 
+-- Every version of every card's text. Each write to a card adds a row, in
+-- the same transaction as the write; reverting adds another instead of
+-- deleting any, so the history only grows. Versions count from 1 per card.
+-- author is informational ("mcp", or "desconocido" until there are tokens per
+-- client) and op says which kind of write it was.
+CREATE TABLE card_revisions (
+  card_id     TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+  version     INTEGER NOT NULL,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL,
+  label       TEXT NOT NULL DEFAULT '',
+  author      TEXT NOT NULL DEFAULT '',
+  op          TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (card_id, version)
+);
+
 -- Idempotency ledger for the offline queue: which client operations have
 -- already been applied. A phone that lost signal mid-POST resends the whole
 -- batch, and this is what makes that harmless (01-structure.md §1.5).

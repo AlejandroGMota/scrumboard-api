@@ -28,6 +28,7 @@ type Store struct {
 	columns map[string]domain.Column
 	cards   map[string]domain.Card
 	oplog   map[string]time.Time
+	revs    map[string][]domain.CardRevision
 
 	// FailNext makes the next write return this error, then clears itself.
 	// Used to check that a service rolls its transaction back.
@@ -40,20 +41,23 @@ func NewStore() *Store {
 		columns: map[string]domain.Column{},
 		cards:   map[string]domain.Card{},
 		oplog:   map[string]time.Time{},
+		revs:    map[string][]domain.CardRevision{},
 	}
 }
 
-func (s *Store) Boards() *BoardRepo   { return &BoardRepo{s} }
-func (s *Store) Columns() *ColumnRepo { return &ColumnRepo{s} }
-func (s *Store) Cards() *CardRepo     { return &CardRepo{s} }
-func (s *Store) OpLog() *OpLogRepo    { return &OpLogRepo{s} }
+func (s *Store) Boards() *BoardRepo       { return &BoardRepo{s} }
+func (s *Store) Columns() *ColumnRepo     { return &ColumnRepo{s} }
+func (s *Store) Cards() *CardRepo         { return &CardRepo{s} }
+func (s *Store) Revisions() *RevisionRepo { return &RevisionRepo{s} }
+func (s *Store) OpLog() *OpLogRepo        { return &OpLogRepo{s} }
 
 var (
-	_ port.TxManager        = (*Store)(nil)
-	_ port.BoardRepository  = (*BoardRepo)(nil)
-	_ port.ColumnRepository = (*ColumnRepo)(nil)
-	_ port.CardRepository   = (*CardRepo)(nil)
-	_ port.OpLogRepository  = (*OpLogRepo)(nil)
+	_ port.TxManager              = (*Store)(nil)
+	_ port.BoardRepository        = (*BoardRepo)(nil)
+	_ port.ColumnRepository       = (*ColumnRepo)(nil)
+	_ port.CardRepository         = (*CardRepo)(nil)
+	_ port.CardRevisionRepository = (*RevisionRepo)(nil)
+	_ port.OpLogRepository        = (*OpLogRepo)(nil)
 )
 
 // --- TxManager ------------------------------------------------------------
@@ -80,19 +84,25 @@ type snapshot struct {
 	columns map[string]domain.Column
 	cards   map[string]domain.Card
 	oplog   map[string]time.Time
+	revs    map[string][]domain.CardRevision
 }
 
 func (s *Store) snapshot() snapshot {
+	revs := make(map[string][]domain.CardRevision, len(s.revs))
+	for k, v := range s.revs {
+		revs[k] = append([]domain.CardRevision(nil), v...)
+	}
 	return snapshot{
 		boards:  copyMap(s.boards),
 		columns: copyMap(s.columns),
 		cards:   copyMap(s.cards),
 		oplog:   copyMap(s.oplog),
+		revs:    revs,
 	}
 }
 
 func (s *Store) restore(snap snapshot) {
-	s.boards, s.columns, s.cards, s.oplog = snap.boards, snap.columns, snap.cards, snap.oplog
+	s.boards, s.columns, s.cards, s.oplog, s.revs = snap.boards, snap.columns, snap.cards, snap.oplog, snap.revs
 }
 
 func copyMap[K comparable, V any](m map[K]V) map[K]V {
@@ -438,4 +448,36 @@ func (r *OpLogRepo) Record(ctx context.Context, opID string, at time.Time) error
 	defer r.s.mu.Unlock()
 	r.s.oplog[opID] = at
 	return nil
+}
+
+// --- card revisions -------------------------------------------------------
+
+type RevisionRepo struct{ s *Store }
+
+func (r *RevisionRepo) Add(ctx context.Context, rev *domain.CardRevision) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if err := r.s.fail(); err != nil {
+		return err
+	}
+	rev.Version = len(r.s.revs[rev.CardID]) + 1
+	r.s.revs[rev.CardID] = append(r.s.revs[rev.CardID], *rev)
+	return nil
+}
+
+func (r *RevisionRepo) List(ctx context.Context, cardID string) ([]domain.CardRevision, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	return append([]domain.CardRevision{}, r.s.revs[cardID]...), nil
+}
+
+func (r *RevisionRepo) Get(ctx context.Context, cardID string, version int) (*domain.CardRevision, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	revs := r.s.revs[cardID]
+	if version < 1 || version > len(revs) {
+		return nil, domain.ErrNotFound
+	}
+	rev := revs[version-1]
+	return &rev, nil
 }

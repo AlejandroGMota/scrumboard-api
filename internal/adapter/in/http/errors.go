@@ -15,7 +15,8 @@ import (
 type errorBody struct {
 	Error errorDetail `json:"error"`
 	// Current is the stored record when an update lost a version check
-	// (409 conflict with expected_updated_at). Absent on every other error.
+	// (409 conflict with expected_updated_at) or an edit's old_text did not
+	// match it exactly once. Absent on every other error.
 	Current any `json:"current,omitempty"`
 }
 
@@ -56,6 +57,10 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var stale *domain.StaleCardError
 	if errors.As(err, &stale) && stale.Current != nil {
 		body.Current = toCard(stale.Current)
+	}
+	var conflict *domain.EditConflictError
+	if errors.As(err, &conflict) && conflict.Current != nil {
+		body.Current = toCard(conflict.Current)
 	}
 	writeJSON(w, status, body)
 }
