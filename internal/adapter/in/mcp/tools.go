@@ -150,13 +150,32 @@ var allTools = []tool{
 		},
 	},
 	{
-		Name:        "update_card",
-		Description: "Change a card's title, description or label. Only the fields given are changed.",
+		Name:        "get_card",
+		Description: "Read one card by id, with its full description and its updated_at. Read it right before update_card and pass that updated_at as expected_updated_at.",
+		InputSchema: obj([]string{"card_id"}, map[string]any{"card_id": str("Card id")}),
+		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
+			id, err := a.required("card_id")
+			if err != nil {
+				return nil, err
+			}
+			if err := s.checkCard(ctx, id); err != nil {
+				return nil, err
+			}
+			return s.caller.Call(ctx, "GET", "/api/cards/"+url.PathEscape(id), nil)
+		},
+	},
+	{
+		Name: "update_card",
+		Description: "Change a card's title, description or label. Only the fields given are changed. " +
+			"Pass expected_updated_at (the card's updated_at from get_card) so the change is refused, " +
+			"with the current card in the error, if someone else edited the card in between. " +
+			"To add lines at the end of the description, use append_to_card instead.",
 		InputSchema: obj([]string{"card_id"}, map[string]any{
-			"card_id":     str("Card id"),
-			"title":       str("New title"),
-			"description": str("New description (replaces the old one)"),
-			"label":       str("New label colour, or empty string to clear"),
+			"card_id":             str("Card id"),
+			"title":               str("New title"),
+			"description":         str("New description (replaces the old one)"),
+			"label":               str("New label colour, or empty string to clear"),
+			"expected_updated_at": str("updated_at of the copy you edited, exactly as get_card returned it; optional"),
 		}),
 		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
 			id, err := a.required("card_id")
@@ -172,10 +191,37 @@ var allTools = []tool{
 			if len(patch) == 0 {
 				return nil, errors.New("nothing to update")
 			}
+			if v := a.optional("expected_updated_at"); v != "" {
+				patch["expected_updated_at"] = v
+			}
 			if err := s.checkCard(ctx, id); err != nil {
 				return nil, err
 			}
 			return s.caller.Call(ctx, "PATCH", "/api/cards/"+url.PathEscape(id), patch)
+		},
+	},
+	{
+		Name: "append_to_card",
+		Description: "Add text at the end of a card's description without replacing it, on a new line. " +
+			"Safe when someone else is editing the same card: the server joins the text to the stored copy, " +
+			"so nobody's lines are lost.",
+		InputSchema: obj([]string{"card_id", "text"}, map[string]any{
+			"card_id": str("Card id"),
+			"text":    str("Text to add at the end of the description"),
+		}),
+		run: func(ctx context.Context, s *Server, a args) (json.RawMessage, error) {
+			id, err := a.required("card_id")
+			if err != nil {
+				return nil, err
+			}
+			text, err := a.required("text")
+			if err != nil {
+				return nil, err
+			}
+			if err := s.checkCard(ctx, id); err != nil {
+				return nil, err
+			}
+			return s.caller.Call(ctx, "POST", "/api/cards/"+url.PathEscape(id)+"/append", map[string]string{"text": text})
 		},
 	},
 	{

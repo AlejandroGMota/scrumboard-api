@@ -14,6 +14,9 @@ import (
 // parse this can handle every failure.
 type errorBody struct {
 	Error errorDetail `json:"error"`
+	// Current is the stored record when an update lost a version check
+	// (409 conflict with expected_updated_at). Absent on every other error.
+	Current any `json:"current,omitempty"`
 }
 
 type errorDetail struct {
@@ -49,7 +52,12 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		detail = errorDetail{Code: "internal", Message: "something went wrong"}
 	}
 
-	writeJSON(w, status, errorBody{Error: detail})
+	body := errorBody{Error: detail}
+	var stale *domain.StaleCardError
+	if errors.As(err, &stale) && stale.Current != nil {
+		body.Current = toCard(stale.Current)
+	}
+	writeJSON(w, status, body)
 }
 
 func statusFor(err error) (int, string) {

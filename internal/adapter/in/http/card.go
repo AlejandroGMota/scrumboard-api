@@ -35,6 +35,20 @@ func (s *Server) createCard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, toCard(card))
 }
 
+// getCard reads one card, so a client can fetch the version it is about to
+// edit (its updated_at) without downloading the whole board.
+func (s *Server) getCard(w http.ResponseWriter, r *http.Request) {
+	card, err := s.deps.Cards.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toCard(card))
+}
+
+// updateCard is a partial update. With expected_updated_at it is also a
+// compare-and-set: a card changed since that version answers 409 conflict
+// with the stored card under "current", and nothing is written.
 func (s *Server) updateCard(w http.ResponseWriter, r *http.Request) {
 	body, err := decode[updateCardRequest](r)
 	if err != nil {
@@ -43,9 +57,31 @@ func (s *Server) updateCard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	card, err := s.deps.Cards.Update(r.Context(), port.UpdateCardCmd{
-		ID:    r.PathValue("id"),
-		Patch: body.patch(),
-		OpID:  opID(r),
+		ID:                r.PathValue("id"),
+		Patch:             body.patch(),
+		ExpectedUpdatedAt: body.ExpectedUpdatedAt,
+		OpID:              opID(r),
+	})
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toCard(card))
+}
+
+// appendToCard adds text at the end of the description without replacing it,
+// so two clients appending at once both keep their lines.
+func (s *Server) appendToCard(w http.ResponseWriter, r *http.Request) {
+	body, err := decode[appendCardRequest](r)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+
+	card, err := s.deps.Cards.AppendDescription(r.Context(), port.AppendCardCmd{
+		ID:   r.PathValue("id"),
+		Text: body.Text,
+		OpID: opID(r),
 	})
 	if err != nil {
 		s.writeError(w, r, err)
