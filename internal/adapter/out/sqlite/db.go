@@ -96,10 +96,11 @@ func (d *DB) Close() error { return d.db.Close() }
 // persistence underneath the API (01-structure.md §1.7).
 func (d *DB) SQL() *sql.DB { return d.db }
 
-func (d *DB) Boards() *BoardRepo   { return &BoardRepo{d} }
-func (d *DB) Columns() *ColumnRepo { return &ColumnRepo{d} }
-func (d *DB) Cards() *CardRepo     { return &CardRepo{d} }
-func (d *DB) OpLog() *OpLogRepo    { return &OpLogRepo{d} }
+func (d *DB) Boards() *BoardRepo           { return &BoardRepo{d} }
+func (d *DB) Columns() *ColumnRepo         { return &ColumnRepo{d} }
+func (d *DB) Cards() *CardRepo             { return &CardRepo{d} }
+func (d *DB) Revisions() *CardRevisionRepo { return &CardRevisionRepo{d} }
+func (d *DB) OpLog() *OpLogRepo            { return &OpLogRepo{d} }
 
 // Ping is what GET /health reports on. A health check that only proves the
 // process started will not catch a misconfigured volume (02-testing.md §4.1).

@@ -76,6 +76,16 @@ type CardRepository interface {
 	SoftDelete(ctx context.Context, id string, at time.Time) error
 }
 
+// CardRevisionRepository stores the history of each card's text. Add assigns
+// the next version number itself, inside the caller's transaction, so two
+// writes to the same card can never claim the same version.
+type CardRevisionRepository interface {
+	Add(ctx context.Context, r *domain.CardRevision) error
+	// List returns every version of a card, oldest first.
+	List(ctx context.Context, cardID string) ([]domain.CardRevision, error)
+	Get(ctx context.Context, cardID string, version int) (*domain.CardRevision, error)
+}
+
 // OpLogRepository is the idempotency ledger for the offline queue. A phone
 // that lost signal mid-POST resends the whole batch; this is what makes that
 // harmless (01-structure.md §1.5).

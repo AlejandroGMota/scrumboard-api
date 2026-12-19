@@ -34,14 +34,15 @@ func newRig(t *testing.T) *rig {
 	ids := fake.NewIDGen()
 
 	d := service.Deps{
-		Boards:  store.Boards(),
-		Columns: store.Columns(),
-		Cards:   store.Cards(),
-		OpLog:   store.OpLog(),
-		Tx:      store,
-		Events:  events,
-		Clock:   clock,
-		IDs:     ids,
+		Boards:    store.Boards(),
+		Columns:   store.Columns(),
+		Cards:     store.Cards(),
+		Revisions: store.Revisions(),
+		OpLog:     store.OpLog(),
+		Tx:        store,
+		Events:    events,
+		Clock:     clock,
+		IDs:       ids,
 	}
 	return &rig{
 		Boards:  service.NewBoard(d),

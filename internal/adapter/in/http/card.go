@@ -2,8 +2,10 @@ package http
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/alejandrogmota/scrumboard-api/internal/app/port"
+	"github.com/alejandrogmota/scrumboard-api/internal/domain"
 )
 
 // createCard is where the WIP limit is enforced: a column at its limit answers
@@ -82,6 +84,77 @@ func (s *Server) appendToCard(w http.ResponseWriter, r *http.Request) {
 		ID:   r.PathValue("id"),
 		Text: body.Text,
 		OpID: opID(r),
+	})
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toCard(card))
+}
+
+// editCard replaces exact pieces of the description. Two clients editing
+// different parts of the same card both keep their change; an old_text that
+// is no longer there exactly once answers 409 conflict with the stored card
+// under "current", and nothing is written.
+func (s *Server) editCard(w http.ResponseWriter, r *http.Request) {
+	body, err := decode[editCardRequest](r)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+
+	card, err := s.deps.Cards.Edit(r.Context(), port.EditCardCmd{
+		ID:    r.PathValue("id"),
+		Edits: body.edits(),
+		OpID:  opID(r),
+	})
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toCard(card))
+}
+
+// listCardRevisions is the card's history, oldest first, without the text.
+func (s *Server) listCardRevisions(w http.ResponseWriter, r *http.Request) {
+	revs, err := s.deps.Cards.Revisions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	out := make([]revisionDTO, len(revs))
+	for i := range revs {
+		out[i] = toRevision(&revs[i], false)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// getCardRevision is one version of a card, with its full text.
+func (s *Server) getCardRevision(w http.ResponseWriter, r *http.Request) {
+	version, err := strconv.Atoi(r.PathValue("version"))
+	if err != nil || version < 1 {
+		s.writeError(w, r, domain.Invalid("version", "must be a whole number, 1 or more"))
+		return
+	}
+	rev, err := s.deps.Cards.Revision(r.Context(), r.PathValue("id"), version)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRevision(rev, true))
+}
+
+// revertCard brings back an earlier version as a new one.
+func (s *Server) revertCard(w http.ResponseWriter, r *http.Request) {
+	body, err := decode[revertCardRequest](r)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	card, err := s.deps.Cards.Revert(r.Context(), port.RevertCardCmd{
+		ID:      r.PathValue("id"),
+		Version: body.Version,
+		OpID:    opID(r),
 	})
 	if err != nil {
 		s.writeError(w, r, err)

@@ -217,6 +217,10 @@ func (s *batch) staleUpdate(ctx context.Context, op domain.Operation) (bool, any
 // value is the affected entity, which travels back in the result so a client
 // can reconcile without a second round trip.
 func (s *batch) dispatch(ctx context.Context, op domain.Operation) (any, error) {
+	// Every card version written by the queue is a "sync" version, whatever
+	// the operation was: when reading the history, what matters is that it
+	// was made offline and applied later.
+	ctx = port.WithOrigin(ctx, domain.RevSync)
 	switch p := op.Payload.(type) {
 	case domain.BoardCreatePayload:
 		b, _, err := s.boards.Create(ctx, port.CreateBoardCmd{ID: p.ID, Name: p.Name, OpID: op.OpID})

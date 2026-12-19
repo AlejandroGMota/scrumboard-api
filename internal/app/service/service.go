@@ -20,11 +20,14 @@ type Deps struct {
 	Boards  port.BoardRepository
 	Columns port.ColumnRepository
 	Cards   port.CardRepository
-	OpLog   port.OpLogRepository
-	Tx      port.TxManager
-	Events  port.EventPublisher
-	Clock   port.Clock
-	IDs     port.IDGen
+	// Revisions is the history of every card's text. Every write that goes
+	// through the card service adds a version to it.
+	Revisions port.CardRevisionRepository
+	OpLog     port.OpLogRepository
+	Tx        port.TxManager
+	Events    port.EventPublisher
+	Clock     port.Clock
+	IDs       port.IDGen
 }
 
 // compactColumns turns an ordered slice into positions 0..n-1. Every reorder

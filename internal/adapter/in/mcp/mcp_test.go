@@ -295,6 +295,9 @@ func TestScope(t *testing.T) {
 			"get_card":       {"card_id": secretCard},
 			"update_card":    {"card_id": secretCard, "title": "x"},
 			"append_to_card": {"card_id": secretCard, "text": "x"},
+			"edit_card":      {"card_id": secretCard, "edits": []any{map[string]any{"old_text": "x", "new_text": "y"}}},
+			"card_history":   {"card_id": secretCard},
+			"revert_card":    {"card_id": secretCard, "version": 1},
 			"delete_card":    {"card_id": secretCard},
 			"move_card":      {"card_id": secretCard, "to_column_id": day[0]},
 		} {
@@ -573,6 +576,97 @@ func TestEditingASharedCard(t *testing.T) {
 		}
 		if out.Description != "first\nsecond" {
 			t.Errorf("description = %q, want both lines", out.Description)
+		}
+	})
+}
+
+func TestEditByTextAndHistory(t *testing.T) {
+	t.Parallel()
+
+	type cardOut struct {
+		Description string `json:"description"`
+		UpdatedAt   string `json:"updated_at"`
+	}
+
+	t.Run("update_card will not replace a description blind", func(t *testing.T) {
+		t.Parallel()
+
+		env := testutil.NewEnv(t)
+		cols := seedBoard(t, env, "b1", "Personal", "Todo")
+		id := env.SeedCard(t, cols[0], "Shared")
+		mustCall(t, env, "append_to_card", map[string]any{"card_id": id, "text": "de otra sesión"})
+
+		text, isErr := call(t, env, "update_card", map[string]any{"card_id": id, "description": "todo nuevo"})
+		if !isErr || !strings.Contains(text, "edit_card") {
+			t.Errorf("update_card without expected_updated_at = %q, want an error pointing at edit_card", text)
+		}
+		// A title alone still needs no version
+		mustCall(t, env, "update_card", map[string]any{"card_id": id, "title": "Renombrada"})
+
+		var out cardOut
+		if err := json.Unmarshal([]byte(mustCall(t, env, "get_card", map[string]any{"card_id": id})), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Description != "de otra sesión" {
+			t.Errorf("description = %q, want it kept", out.Description)
+		}
+	})
+
+	t.Run("edit_card changes one part, card_history and revert_card undo it", func(t *testing.T) {
+		t.Parallel()
+
+		env := testutil.NewEnv(t)
+		cols := seedBoard(t, env, "b1", "Personal", "Todo")
+		id := env.SeedCard(t, cols[0], "Checklist")
+		mustCall(t, env, "append_to_card", map[string]any{"card_id": id, "text": "- [ ] uno\n- [ ] dos"})
+
+		var out cardOut
+		res := mustCall(t, env, "edit_card", map[string]any{"card_id": id, "edits": []any{
+			map[string]any{"old_text": "- [ ] dos", "new_text": "- [x] dos"},
+		}})
+		if err := json.Unmarshal([]byte(res), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Description != "- [ ] uno\n- [x] dos" {
+			t.Errorf("description = %q", out.Description)
+		}
+
+		text, isErr := call(t, env, "edit_card", map[string]any{"card_id": id, "edits": []any{
+			map[string]any{"old_text": "- [ ]", "new_text": "- [x]"},
+		}})
+		// "- [ ]" now appears once ("uno"), so this one is fine; "- [x]" twice is not
+		if isErr {
+			t.Fatalf("edit_card = %q", text)
+		}
+		text, isErr = call(t, env, "edit_card", map[string]any{"card_id": id, "edits": []any{
+			map[string]any{"old_text": "- [x]", "new_text": "- [ ]"},
+		}})
+		if !isErr || !strings.Contains(text, "409") || !strings.Contains(text, `"current"`) {
+			t.Errorf("ambiguous edit_card = %q, want a 409 carrying the current card", text)
+		}
+
+		hist := mustCall(t, env, "card_history", map[string]any{"card_id": id})
+		var revs []struct {
+			Version int    `json:"version"`
+			Op      string `json:"op"`
+			Author  string `json:"author"`
+		}
+		if err := json.Unmarshal([]byte(hist), &revs); err != nil {
+			t.Fatal(err)
+		}
+		if len(revs) != 4 || revs[3].Op != "edit" || revs[3].Author != "mcp" {
+			t.Fatalf("history = %+v", revs)
+		}
+		one := mustCall(t, env, "card_history", map[string]any{"card_id": id, "version": 2})
+		if !strings.Contains(one, "- [ ] dos") {
+			t.Errorf("version 2 = %s", one)
+		}
+
+		if err := json.Unmarshal([]byte(mustCall(t, env, "revert_card", map[string]any{"card_id": id, "version": 2})), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Description != "- [ ] uno\n- [ ] dos" {
+			t.Errorf("after revert description = %q", out.Description)
 		}
 	})
 }

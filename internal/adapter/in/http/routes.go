@@ -49,6 +49,10 @@ var Routes = []Route{
 	{Method: "GET", Path: "/api/cards/{id}"},
 	{Method: "PATCH", Path: "/api/cards/{id}"},
 	{Method: "POST", Path: "/api/cards/{id}/append"},
+	{Method: "POST", Path: "/api/cards/{id}/edits"},
+	{Method: "GET", Path: "/api/cards/{id}/revisions"},
+	{Method: "GET", Path: "/api/cards/{id}/revisions/{version}"},
+	{Method: "POST", Path: "/api/cards/{id}/revert"},
 	{Method: "DELETE", Path: "/api/cards/{id}"},
 	{Method: "PUT", Path: "/api/cards/{id}/move"},
 

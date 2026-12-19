@@ -56,7 +56,7 @@ func TestMigrateFromEmptyBuildsTheExpectedSchema(t *testing.T) {
 		t.Fatalf("migrating: %v", err)
 	}
 
-	want := []string{"boards", "cards", "columns", "op_log", "schema_migrations"}
+	want := []string{"boards", "card_revisions", "cards", "columns", "op_log", "schema_migrations"}
 	if diff := cmp.Diff(want, tableNames(t, db)); diff != "" {
 		t.Errorf("tables mismatch (-want +got):\n%s", diff)
 	}
@@ -129,7 +129,7 @@ func TestMigrateFromAnIntermediateVersion(t *testing.T) {
 		t.Fatalf("migrating the rest of the way: %v", err)
 	}
 
-	want := []string{"boards", "cards", "columns", "op_log", "schema_migrations"}
+	want := []string{"boards", "card_revisions", "cards", "columns", "op_log", "schema_migrations"}
 	if diff := cmp.Diff(want, tableNames(t, db)); diff != "" {
 		t.Errorf("tables mismatch (-want +got):\n%s", diff)
 	}
@@ -194,5 +194,46 @@ func TestOpenReadOnlyDoesNotWriteToTheFile(t *testing.T) {
 	}
 	if cards != 1 {
 		t.Errorf("%d cards in the backup, want 1", cards)
+	}
+}
+
+// Cards that existed before the history get one "import" version each from
+// the migration that creates it, so their first edit can be reverted.
+func TestTheHistoryMigrationImportsExistingCards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	versions, err := sqlite.MigrationVersions()
+	if err != nil {
+		t.Fatalf("listing migrations: %v", err)
+	}
+	db := rawDB(t)
+	if err := sqlite.MigrateTo(ctx, db, versions[len(versions)-2]); err != nil {
+		t.Fatalf("migrating to the version before the history: %v", err)
+	}
+	for _, q := range []string{
+		`INSERT INTO boards (id, name, created_at, updated_at) VALUES ('b', 'B', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO columns (id, board_id, name, position, created_at, updated_at) VALUES ('c', 'b', 'C', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO cards (id, column_id, title, description, label, position, created_at, updated_at)
+		 VALUES ('k', 'c', 'Vieja', 'texto de antes', 'red', 0, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("seeding: %v", err)
+		}
+	}
+	if err := sqlite.Migrate(ctx, db); err != nil {
+		t.Fatalf("migrating the rest of the way: %v", err)
+	}
+
+	var (
+		version             int
+		title, desc, op, at string
+	)
+	if err := db.QueryRow(`SELECT version, title, description, op, created_at FROM card_revisions WHERE card_id = 'k'`).
+		Scan(&version, &title, &desc, &op, &at); err != nil {
+		t.Fatalf("reading the imported version: %v", err)
+	}
+	if version != 1 || title != "Vieja" || desc != "texto de antes" || op != "import" || at != "2026-02-01T00:00:00Z" {
+		t.Errorf("imported = %d %q %q %q %q", version, title, desc, op, at)
 	}
 }

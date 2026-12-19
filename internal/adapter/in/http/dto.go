@@ -219,6 +219,56 @@ type appendCardRequest struct {
 	Text string `json:"text"`
 }
 
+// editCardRequest is a list of exact-text replacements, applied in order and
+// all or nothing.
+type editCardRequest struct {
+	Edits []textEditDTO `json:"edits"`
+}
+
+type textEditDTO struct {
+	OldText string `json:"old_text"`
+	NewText string `json:"new_text"`
+}
+
+func (r editCardRequest) edits() []domain.TextEdit {
+	out := make([]domain.TextEdit, len(r.Edits))
+	for i, e := range r.Edits {
+		out[i] = domain.TextEdit{OldText: e.OldText, NewText: e.NewText}
+	}
+	return out
+}
+
+type revertCardRequest struct {
+	Version int `json:"version"`
+}
+
+// revisionDTO is one version of a card. The list leaves the text out (it can
+// be long, and there is one per write); reading one version brings it.
+type revisionDTO struct {
+	Version     int       `json:"version"`
+	At          time.Time `json:"at"`
+	Author      string    `json:"author"`
+	Op          string    `json:"op"`
+	Title       string    `json:"title"`
+	Description *string   `json:"description,omitempty"`
+	Label       *string   `json:"label,omitempty"`
+}
+
+func toRevision(r *domain.CardRevision, withText bool) revisionDTO {
+	out := revisionDTO{
+		Version: r.Version,
+		At:      r.At,
+		Author:  r.Author,
+		Op:      string(r.Op),
+		Title:   r.Title,
+	}
+	if withText {
+		desc, label := r.Description, r.Label
+		out.Description, out.Label = &desc, &label
+	}
+	return out
+}
+
 type moveCardRequest struct {
 	ToColumnID string `json:"to_column_id"`
 	ToIndex    int    `json:"to_index"`

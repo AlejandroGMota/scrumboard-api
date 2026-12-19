@@ -87,6 +87,23 @@ type AppendCardCmd struct {
 	OpID string
 }
 
+// EditCardCmd changes parts of a card's description by exact text, so two
+// callers editing different parts of the same card both keep their change.
+// See domain.ApplyEdits for the matching rules.
+type EditCardCmd struct {
+	ID    string
+	Edits []domain.TextEdit
+	OpID  string
+}
+
+// RevertCardCmd brings back the title, description and label a card had at
+// Version, as a new version: the history is never rewritten.
+type RevertCardCmd struct {
+	ID      string
+	Version int
+	OpID    string
+}
+
 type DeleteCardCmd struct {
 	ID   string
 	OpID string
@@ -126,6 +143,11 @@ type CardService interface {
 	Create(ctx context.Context, cmd CreateCardCmd) (c *domain.Card, created bool, err error)
 	Update(ctx context.Context, cmd UpdateCardCmd) (*domain.Card, error)
 	AppendDescription(ctx context.Context, cmd AppendCardCmd) (*domain.Card, error)
+	Edit(ctx context.Context, cmd EditCardCmd) (*domain.Card, error)
+	Revert(ctx context.Context, cmd RevertCardCmd) (*domain.Card, error)
+	// Revisions lists a card's history, oldest first; Revision reads one.
+	Revisions(ctx context.Context, id string) ([]domain.CardRevision, error)
+	Revision(ctx context.Context, id string, version int) (*domain.CardRevision, error)
 	Delete(ctx context.Context, cmd DeleteCardCmd) error
 	Move(ctx context.Context, cmd MoveCardCmd) (*domain.Card, error)
 }
