@@ -100,6 +100,10 @@ migrate-new: ## Generate a migration from schema.sql: make migrate-new name=add_
 migrate-lint: ## Warn before a destructive migration reaches main
 	atlas migrate lint --env local --latest 1
 
+.PHONY: migrate-check
+migrate-check: ## Same checks as migrate-lint and schema-check, without Atlas (plan B)
+	go test ./internal/migcheck -run 'TestRepo|TestReplay' -count=1 -v
+
 .PHONY: migrate-hash
 migrate-hash: ## Recompute atlas.sum. Never edit that file by hand.
 	atlas migrate hash --env local
