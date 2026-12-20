@@ -106,7 +106,13 @@ func ApplyEdits(text string, edits []TextEdit) (string, error) {
 		if e.OldText == "" {
 			return "", Invalid("edits", fmt.Sprintf("edit %d: old_text must not be empty", i+1))
 		}
-		switch n := strings.Count(out, e.OldText); n {
+		n := strings.Count(out, e.OldText)
+		if n == 0 {
+			// The same text with the other line-break style is the same text
+			e = withLineEndingsOf(out, e)
+			n = strings.Count(out, e.OldText)
+		}
+		switch n {
 		case 0:
 			return "", &EditConflictError{Index: i + 1, Reason: "not_found"}
 		case 1:
@@ -116,4 +122,24 @@ func ApplyEdits(text string, edits []TextEdit) (string, error) {
 		}
 	}
 	return out, nil
+}
+
+// withLineEndingsOf rewrites an edit's line breaks to the style of text, when
+// text uses only one style: LF everywhere, or CRLF everywhere. A caller on
+// Windows, or one that copied old_text from a form post, sends CRLF where the
+// card has LF (or the other way round), and those bytes are not what it meant
+// to match. With mixed line breaks in text there is no single style to follow,
+// so the edit is returned as it came.
+func withLineEndingsOf(text string, e TextEdit) TextEdit {
+	toLF := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+	toCRLF := func(s string) string { return strings.ReplaceAll(toLF(s), "\n", "\r\n") }
+	lfOnly := !strings.Contains(text, "\r")
+	crlfOnly := strings.Contains(text, "\r\n") && strings.Count(text, "\n") == strings.Count(text, "\r\n")
+	switch {
+	case lfOnly && strings.Contains(e.OldText, "\r\n"):
+		return TextEdit{OldText: toLF(e.OldText), NewText: toLF(e.NewText)}
+	case crlfOnly && strings.Contains(e.OldText, "\n"):
+		return TextEdit{OldText: toCRLF(e.OldText), NewText: toCRLF(e.NewText)}
+	}
+	return e
 }
