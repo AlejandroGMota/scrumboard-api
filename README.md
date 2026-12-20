@@ -90,7 +90,24 @@ executed lines.
 make migrate-new name=add_something   # generate
 make migrate-lint                     # warn before something destructive
 make schema-check                     # fail on drift, also run in CI
+make migrate-check                    # the same checks without Atlas
 ```
+
+`make migrate-check` is the plan B for when the free Atlas binary pinned in CI
+(v0.37.0) can no longer be downloaded. It needs nothing but Go, and its tests
+already run in `go test ./...`. It applies every migration to an empty
+SQLite database and fails when one drops a table or a column, or changes a
+column's type or the primary key, unless the file allows it explicitly with a
+reason:
+
+```sql
+-- migcheck:allow DS103 notes was never shown in the UI; copied into description first
+```
+
+It also checks that replaying `migrations/` gives exactly `schema.sql`, and
+that `atlas.sum` matches the files. Changes that can fail on existing rows (a
+new UNIQUE index, a column that becomes NOT NULL) are printed as warnings, as
+Atlas does.
 
 At runtime the container applies the embedded migrations itself, with no Atlas
 binary involved.
