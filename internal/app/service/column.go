@@ -93,16 +93,18 @@ func (s *Column) Delete(ctx context.Context, cmd port.DeleteColumnCmd) error {
 	if c.Deleted() {
 		return nil
 	}
-	n, err := s.d.Cards.CountByColumn(ctx, cmd.ID)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return domain.ErrColumnNotEmpty
-	}
-
 	now := s.d.Clock.Now()
 	if err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		// Counted inside the transaction, not before it: a card created
+		// between a check outside and the delete would be left live in a
+		// deleted column, where no board shows it.
+		n, err := s.d.Cards.CountByColumn(ctx, cmd.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return domain.ErrColumnNotEmpty
+		}
 		if err := s.d.Columns.SoftDelete(ctx, cmd.ID, now); err != nil {
 			return err
 		}

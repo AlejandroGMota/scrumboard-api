@@ -49,11 +49,18 @@ func (s *Card) Create(ctx context.Context, cmd port.CreateCardCmd) (*domain.Card
 
 	var created *domain.Card
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		// The column is read again inside the transaction: it may have been
+		// deleted, or its WIP limit changed, since the lookup above. Without
+		// this a card can land in a column no board shows any more.
+		live, err := s.d.Columns.Get(ctx, cmd.ColumnID)
+		if err != nil {
+			return err
+		}
 		siblings, err := s.d.Cards.ListByColumn(ctx, cmd.ColumnID)
 		if err != nil {
 			return err
 		}
-		if err := col.CanAccept(len(siblings)); err != nil {
+		if err := live.CanAccept(len(siblings)); err != nil {
 			return err
 		}
 		c, err := domain.NewCard(id, cmd.ColumnID, cmd.Title, cmd.Description, cmd.Label, len(siblings), s.d.Clock.Now())
